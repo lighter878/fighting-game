@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>火柴人格鬥 - 終極修正版</title>
+    <style>
+        body { margin: 0; background: #111; display: flex; flex-direction: column; align-items: center; color: white; font-family: sans-serif; overflow: hidden; }
+        #game-ui { width: 800px; display: flex; justify-content: space-between; padding: 20px; font-size: 24px; }
+        .hp-bar { width: 320px; height: 20px; background: #333; border: 2px solid #fff; }
+        .hp-fill { height: 100%; background: #f00; transition: width 0.1s; }
+        #timer { font-size: 40px; color: #ff0; }
+        canvas { background: #222; border-bottom: 5px solid #444; }
+        .controls { margin-top: 10px; font-size: 12px; color: #888; }
+    </style>
+</head>
+<body>
+
+<div id="game-ui">
+    <div>P1 [<span id="p1-wins">0</span>] <div class="hp-bar"><div id="p1-hp" class="hp-fill" style="width: 100%;"></div></div></div>
+    <div id="timer">99</div>
+    <div style="text-align: right;">[<span id="p2-wins">0</span>] P2 <div class="hp-bar"><div id="p2-hp" class="hp-fill" style="width: 100%;"></div></div></div>
+</div>
+
+<canvas id="game" width="800" height="400"></canvas>
+
+<div class="controls">
+    P1: WASD | J(輕) K(重) L(特:波/前+昇) I(摔) &nbsp;&nbsp;&nbsp;&nbsp; 
+    P2: 方向鍵 | 1(輕) 2(重) 3(特) 5(摔)
+</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+const FPS = 60;
+const CANVAS_WIDTH = 800;
+const MOVE_SPEED = CANVAS_WIDTH / (10 * FPS);
+const GRAVITY = 0.7;
+
+let gameState = { timer: 99, frameCount: 0, p1Wins: 0, p2Wins: 0, roundOver: false };
+let currentKeys = {};
+
+class Projectile {
+    constructor(x, y, dir, owner) {
+        this.x = x; this.y = y; this.dir = dir; this.owner = owner;
+        this.speed = 10; this.active = true;
+    }
+    update() { this.x += this.speed * this.dir; if(this.x < 0 || this.x > CANVAS_WIDTH) this.active = false; }
+    draw() {
+        ctx.fillStyle = this.owner.color;
+        ctx.beginPath(); ctx.arc(this.x, this.y, 15, 0, Math.PI*2); ctx.fill();
+    }
+}
+
+class Player {
+    constructor(id, x, color, controls) {
+        this.id = id; this.x = x; this.y = 300; this.color = color; this.controls = controls;
+        this.hp = 1000; this.vx = 0; this.vy = 0; this.dir = 1;
+        this.state = 'IDLE'; this.stateFrame = 0;
+        this.isGrounded = true; this.isCrouching = false;
+        this.projectile = null;
+        this.isInvincible = false;
+        this.throwWindow = 0;
+    }
+
+    update(opponent) {
+        this.stateFrame++;
+        if (this.throwWindow > 0) this.throwWindow--;
+        this.dir = (opponent.x > this.x) ? 1 : -1;
+
+        // 動作收招邏輯
+        if (this.state === 'LIGHT' && this.stateFrame > 15) this.state = 'IDLE';
+        if (this.state === 'HEAVY' && this.stateFrame > 40) this.state = 'IDLE';
+        if (this.state === 'HADOKEN' && this.stateFrame > 30) this.state = 'IDLE';
+        if (this.state === 'SHORYUKEN') {
+            if (this.stateFrame > 35) { this.state = 'IDLE'; this.isInvincible = false; }
+            else { this.vy = -3; }
+        }
+        if (this.state === 'THROW' && this.stateFrame > 20) this.state = 'IDLE';
+        if (this.state === 'JUMP_ATK' && this.isGrounded) this.state = 'IDLE';
+
+        if (this.state === 'IDLE' || this.state === 'WALK' || !this.isGrounded) {
+            this.handleInput();
+        }
+
+        this.y += this.vy;
+        this.x += this.vx;
+        if (this.y < 300) { this.vy += GRAVITY; this.isGrounded = false; }
+        else { this.y = 300; this.vy = 0; this.isGrounded = true; this.vx = 0; }
+        this.x = Math.max(20, Math.min(CANVAS_WIDTH - 20, this.x));
+    }
+
+    handleInput() {
+        const keys = currentKeys;
+        if (this.isGrounded) {
+            this.vx = 0;
+            this.isCrouching = keys[this.controls.down];
+            if (keys[this.controls.left]) this.vx = -MOVE_SPEED;
+            if (keys[this.controls.right]) this.vx = MOVE_SPEED;
+            if (keys[this.controls.up]) {
+                this.vy = -16;
+                if (keys[this.controls.left]) this.vx = -MOVE_SPEED * 1.5;
+                if (keys[this.controls.right]) this.vx = MOVE_SPEED * 1.5;
+            }
+            if (keys[this.controls.lp]) { this.state = 'LIGHT'; this.stateFrame = 0; }
+            if (keys[this.controls.hp]) { this.state = 'HEAVY'; this.stateFrame = 0; }
+            if (keys[this.controls.throw]) { this.state = 'THROW'; this.stateFrame = 0; }
+            if (keys[this.controls.spec]) {
+                if (keys[this.controls.left] || keys[this.controls.right]) {
+                    this.state = 'SHORYUKEN'; this.stateFrame = 0; this.isInvincible = true;
+                } else if (!this.projectile || !this.projectile.active) {
+                    this.state = 'HADOKEN'; this.stateFrame = 0;
+                }
+            }
+        } else {
+            if ((keys[this.controls.lp] || keys[this.controls.hp]) && this.state !== 'JUMP_ATK') {
+                this.state = 'JUMP_ATK'; this.stateFrame = 0;
+            }
+        }
+    }
+
+    draw() {
+        const f = this.stateFrame;
+        const d = this.dir;
+        ctx.strokeStyle = this.color;
+        ctx.lineWidth = 4;
+        let hY = this.y - 80 + (this.isCrouching ? 30 : 0);
+        let bY = this.y - 40 + (this.isCrouching ? 20 : 0);
+
+        ctx.beginPath();
+        ctx.arc(this.x, hY, 12, 0, Math.PI*2);
+        ctx.moveTo(this.x, hY + 12); ctx.lineTo(this.x, bY + 30);
+        ctx.moveTo(this.x, bY + 30); ctx.lineTo(this.x - 15, this.y);
+        ctx.moveTo(this.x, bY + 30); ctx.lineTo(this.x + 15, this.y);
+
+        // 動態攻擊肢體
+        if (this.state === 'LIGHT' && f > 4 && f < 10) {
+            ctx.moveTo(this.x, hY + 25); ctx.lineTo(this.x + d*50, hY + (this.isCrouching ? 45 : 25));
+        } else if (this.state === 'HEAVY' && f > 24 && f < 30) {
+            ctx.moveTo(this.x, hY + 25); ctx.lineTo(this.x + d*60, hY + 10);
+        } else if (this.state === 'SHORYUKEN') {
+            ctx.moveTo(this.x, hY + 25); ctx.lineTo(this.x, hY - 50);
+        } else if (this.state === 'JUMP_ATK') {
+            ctx.moveTo(this.x, hY + 25); ctx.lineTo(this.x + d*40, bY + 50);
+        } else {
+            // 待機/移動手勢
+            ctx.moveTo(this.x, hY + 25); ctx.lineTo(this.x - d*10, bY + 10);
+            ctx.moveTo(this.x, hY + 25); ctx.lineTo(this.x + d*10, bY + 10);
+        }
+        ctx.stroke();
+    }
+}
+
+const p1 = new Player(1, 150, '#5af', {up:'KeyW', down:'KeyS', left:'KeyA', right:'KeyD', lp:'KeyJ', hp:'KeyK', spec:'KeyL', throw:'KeyI'});
+const p2 = new Player(2, 650, '#f55', {up:'ArrowUp', down:'ArrowDown', left:'ArrowLeft', right:'ArrowRight', lp:'Digit1', hp:'Digit2', spec:'Digit3', throw:'Digit5'});
+let projectiles = [];
+
+window.onkeydown = e => currentKeys[e.code] = true;
+window.onkeyup = e => currentKeys[e.code] = false;
+
+function checkCombat() {
+    [p1, p2].forEach((atk, i) => {
+        const def = i === 0 ? p2 : p1;
+        const dist = Math.abs(atk.x - def.x);
+        
+        // 摔與解摔
+        if (atk.state === 'THROW' && atk.stateFrame === 1 && dist < 50) {
+            def.throwWindow = 15;
+            setTimeout(() => {
+                if (!(currentKeys[def.controls.throw] && def.throwWindow > 0)) {
+                    def.hp -= 150; def.x += atk.dir * 80;
+                }
+            }, 250);
+        }
+
+        // 攻擊判定
+        let dmg = 0, type = 'MID';
+        if (atk.state === 'LIGHT' && atk.stateFrame === 5) { dmg = 40; type = atk.isCrouching ? 'DOWN' : 'UP'; }
+        if (atk.state === 'HEAVY' && atk.stateFrame === 25) { dmg = 200; type = 'UP'; }
+        if (atk.state === 'SHORYUKEN' && atk.stateFrame === 6) { dmg = 150; type = 'MID'; }
+        if (atk.state === 'JUMP_ATK' && atk.stateFrame === 5) { dmg = 150; type = 'UP'; }
+
+        if (dmg > 0 && dist < 70) {
+            // 防禦邏輯：按住後退方向
+            let isHoldingBack = (def.dir === 1 && currentKeys[def.controls.left]) || (def.dir === -1 && currentKeys[def.controls.right]);
+            let blocked = false;
+            if (isHoldingBack) {
+                if (type === 'UP' && !def.isCrouching) blocked = true;
+                if (type === 'DOWN' && def.isCrouching) blocked = true;
+                if (type === 'MID') blocked = true;
+            }
+            // 昇龍優先權與無敵
+            if (def.state === 'SHORYUKEN' && def.stateFrame < 10) blocked = true;
+            
+            if (!blocked && !def.isInvincible) def.hp -= dmg;
+        }
+
+        if (atk.state === 'HADOKEN' && atk.stateFrame === 20) {
+            atk.projectile = new Projectile(atk.x, atk.y - 50, atk.dir, atk);
+            projectiles.push(atk.projectile);
+        }
+    });
+
+    projectiles.forEach(p => {
+        p.update();
+        let target = p.owner === p1 ? p2 : p1;
+        if (p.active && Math.abs(p.x - target.x) < 40) { 
+            let isBack = (target.dir === 1 && currentKeys[target.controls.left]) || (target.dir === -1 && currentKeys[target.controls.right]);
+            if (!isBack) target.hp -= 100;
+            p.active = false; 
+        }
+    });
+}
+
+function loop() {
+    ctx.clearRect(0, 0, 800, 400);
+    
+    gameState.frameCount++;
+    if (gameState.frameCount % 60 === 0 && gameState.timer > 0) gameState.timer--;
+
+    p1.update(p2); p2.update(p1);
+    checkCombat();
+
+    // 結算一局
+    if ((p1.hp <= 0 || p2.hp <= 0 || gameState.timer <= 0) && !gameState.roundOver) {
+        if (p1.hp > p2.hp) gameState.p1Wins++; else gameState.p2Wins++;
+        
+        if (gameState.p1Wins < 2 && gameState.p2Wins < 2) {
+            resetRound();
+        } else {
+            gameState.roundOver = true;
+            setTimeout(() => {
+                alert(gameState.p1Wins >= 2 ? "玩家 1 獲勝！" : "玩家 2 獲勝！");
+                resetGame();
+            }, 100);
+        }
+    }
+
+    p1.draw(); p2.draw();
+    projectiles = projectiles.filter(p => p.active);
+    projectiles.forEach(p => p.draw());
+    
+    document.getElementById('p1-hp').style.width = Math.max(0, p1.hp/10)+'%';
+    document.getElementById('p2-hp').style.width = Math.max(0, p2.hp/10)+'%';
+    document.getElementById('timer').innerText = gameState.timer;
+    document.getElementById('p1-wins').innerText = gameState.p1Wins;
+    document.getElementById('p2-wins').innerText = gameState.p2Wins;
+
+    requestAnimationFrame(loop);
+}
+
+function resetRound() {
+    p1.hp = 1000; p2.hp = 1000; p1.x = 150; p2.x = 650; 
+    p1.y = 300; p2.y = 300; p1.state = 'IDLE'; p2.state = 'IDLE';
+    gameState.timer = 99; projectiles = [];
+}
+
+function resetGame() {
+    gameState.p1Wins = 0; gameState.p2Wins = 0;
+    gameState.roundOver = false;
+    resetRound();
+}
+
+loop();
+</script>
+</body>
+</html>
